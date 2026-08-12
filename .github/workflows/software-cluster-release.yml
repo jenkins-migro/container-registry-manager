@@ -108,7 +108,7 @@ jobs:
         env:
           PARAMETERS_JSON: ${{ inputs.parameters_json }}
         run: |
-          jq -e type <<<"${PARAMETERS_JSON}"
+          jq -e 'type == "object"' <<<"${PARAMETERS_JSON}"
           {
             echo 'parameters<<EOF'
             jq -S . <<<"${PARAMETERS_JSON}"
@@ -131,7 +131,9 @@ jobs:
       - name: Set input configuration map
         run: |
           mkdir -p "${SWCL_ROOT_DIR}" "${IMAGE_OUTPUT_PATH}" "${QTD_IMAGE_OUTPUT_PATH}"
-          printf '%s\n' '${{ needs.setup.outputs.parameters }}' > input-parameters.json
+          cat > input-parameters.json <<'JSON'
+          ${{ needs.setup.outputs.parameters }}
+          JSON
           echo "SetInputConfigMap routine expanded inline as input-parameters.json creation."
 
       - name: Generate software cluster filesystem
