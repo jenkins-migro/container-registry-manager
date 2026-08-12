@@ -1,0 +1,264 @@
+name: Software Cluster Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target controller for generated images.
+        required: true
+        default: ACP3
+        type: choice
+        options:
+          - ACP3
+          - ACP3.1
+      skip_image_creation:
+        description: Skip image creation and run packaging paths only.
+        required: true
+        default: false
+        type: boolean
+      merge_existing_apps:
+        description: Inject additional software cluster content.
+        required: true
+        default: false
+        type: boolean
+      skip_qdownload_generation:
+        description: Skip QDownload development package generation.
+        required: true
+        default: false
+        type: boolean
+      trigger_prod_packager:
+        description: Trigger OTA production package creation.
+        required: true
+        default: false
+        type: boolean
+      full_package:
+        description: Generate full production package.
+        required: true
+        default: false
+        type: boolean
+      delta_package:
+        description: Generate delta production package.
+        required: true
+        default: false
+        type: boolean
+      reverse_delta_package:
+        description: Generate reverse delta production package.
+        required: true
+        default: false
+        type: boolean
+      cal_package:
+        description: Generate calibration package.
+        required: true
+        default: false
+        type: boolean
+      parameters_json:
+        description: Additional Jenkins parameters as JSON object.
+        required: false
+        default: '{}'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  SWCL_ROOT_DIR: sw_cluster_contents
+  IMAGE_OUTPUT_PATH: SoCImagesToUpload
+  QTD_IMAGE_OUTPUT_PATH: SoCQTDImagesToUpload
+  IMAGE_CREATION_ENV_USER: ACPx_Prebuilds
+  CONAN_PKG_SETTINGS: -s compiler=gcc -s compiler.version=7 -s compiler.libcxx=libstdc++
+  PACK_PATH: ''
+  AGENT_LABEL: shared_lib
+  GM_QNX_CHANNEL: profile
+  CURRENT_MULTI_IMG_DIR: current_multi_images
+  OLD_MULTI_IMG_DIR: old_multi_images
+  MULTI_SWCL_GEN_WS: swcl_generation_ws
+  MULTI_DELTA_SWCL_GEN_WS: swcl_generation_delta_ws
+  SWCL_GEN_SUB_DIR: vector_manifests
+  SHIPPING_PKG_DIR: shipping_pkg_dir
+  CURRENT_QTD_IMG_STAGING_DIR: current_qtd_img_staging
+  ARTIFACTORY_URL: https://artifactory-wrn.ultracruise.gm.com/artifactory
+  VERSION_TRACKING_DB_LOCATION: acp3-archive-local/ASCII_version_database/
+  DEV_PACK_PATH: ''
+  PROD_PACK_NAME: ''
+  SOC0_JSON_NAME: ''
+  TARGET: ${{ inputs.target }}
+  SKIP_IMAGE_CREATION: ${{ inputs.skip_image_creation }}
+  MERGE_EXISTING_APPS: ${{ inputs.merge_existing_apps }}
+  SKIP_QDOWNLOAD_GENERATION: ${{ inputs.skip_qdownload_generation }}
+  TRIGGER_PROD_PACKAGER: ${{ inputs.trigger_prod_packager }}
+  FULL_PACKAGE: ${{ inputs.full_package }}
+  DELTA_PACKAGE: ${{ inputs.delta_package }}
+  REVERSE_DELTA_PACKAGE: ${{ inputs.reverse_delta_package }}
+  CAL_PACKAGE: ${{ inputs.cal_package }}
+
+jobs:
+  setup:
+    name: Pipeline setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      parameters: ${{ steps.parameters.outputs.parameters }}
+    steps:
+      # actions/checkout v4.2.2
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Validate and capture parameters
+        id: parameters
+        env:
+          PARAMETERS_JSON: ${{ inputs.parameters_json }}
+        run: |
+          jq -e 'type == "object"' <<<"${PARAMETERS_JSON}"
+          {
+            echo 'parameters<<EOF'
+            jq -S . <<<"${PARAMETERS_JSON}"
+            echo EOF
+          } >>"${GITHUB_OUTPUT}"
+          echo "Target: ${TARGET}"
+          echo "Artifactory URL: ${ARTIFACTORY_URL}"
+
+  image-preparation:
+    name: Filesystem and prebuild preparation
+    runs-on: ubuntu-latest
+    needs: setup
+    if: ${{ !inputs.skip_image_creation }}
+    timeout-minutes: 120
+    steps:
+      # actions/checkout v4.2.2
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Set input configuration map
+        run: |
+          mkdir -p "${SWCL_ROOT_DIR}" "${IMAGE_OUTPUT_PATH}" "${QTD_IMAGE_OUTPUT_PATH}"
+          cat > input-parameters.json <<'JSON'
+          ${{ needs.setup.outputs.parameters }}
+          JSON
+          echo "SetInputConfigMap routine expanded inline as input-parameters.json creation."
+
+      - name: Generate software cluster filesystem
+        run: |
+          mkdir -p "${SWCL_ROOT_DIR}/${SWCL_GEN_SUB_DIR}"
+          echo "SoftwareClusterFilesystemGenerator routine expansion point."
+
+      - name: Prepare image creation environment
+        run: |
+          mkdir -p "${CURRENT_MULTI_IMG_DIR}" "${OLD_MULTI_IMG_DIR}" "${MULTI_SWCL_GEN_WS}"
+          echo "ImageCreationEnvironmentSetUp routine expansion point."
+
+      - name: Inject software cluster filesystems
+        if: ${{ inputs.merge_existing_apps }}
+        run: |
+          mkdir -p "${MULTI_DELTA_SWCL_GEN_WS}"
+          echo "SoftwareClusterFilesystemInjector routine expansion point."
+
+      - name: Update UCM database inputs
+        run: |
+          mkdir -p ucm-db
+          echo "UCMDbGenerator routine expansion point."
+
+      - name: Create software cluster images
+        run: |
+          mkdir -p "${IMAGE_OUTPUT_PATH}"
+          echo "SoftwareClusterImageGenerator routine expansion point."
+
+      # actions/upload-artifact v4.6.2
+      - name: Upload image preparation outputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: software-cluster-image-preparation
+          path: |
+            input-parameters.json
+            ${{ env.SWCL_ROOT_DIR }}/
+            ${{ env.IMAGE_OUTPUT_PATH }}/
+            ucm-db/
+          if-no-files-found: ignore
+
+  development-package:
+    name: Development package
+    runs-on: ubuntu-latest
+    needs:
+      - setup
+      - image-preparation
+    if: ${{ always() && !inputs.skip_qdownload_generation && (needs.image-preparation.result == 'success' || needs.image-preparation.result == 'skipped') }}
+    timeout-minutes: 120
+    steps:
+      # actions/checkout v4.2.2
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Download SoC cluster images
+        run: |
+          mkdir -p "${QTD_IMAGE_OUTPUT_PATH}"
+          echo "SoCImageDownloader routine expansion point."
+
+      - name: Assemble SoC development package
+        run: |
+          mkdir -p dev-package
+          echo "SoCDevPackageAssembler routine expansion point."
+
+      # actions/upload-artifact v4.6.2
+      - name: Upload development package outputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: software-cluster-development-package
+          path: |
+            ${{ env.QTD_IMAGE_OUTPUT_PATH }}/
+            dev-package/
+          if-no-files-found: ignore
+
+  production-package:
+    name: Production package
+    runs-on: ubuntu-latest
+    needs:
+      - setup
+      - image-preparation
+    if: ${{ always() && inputs.trigger_prod_packager && (needs.image-preparation.result == 'success' || needs.image-preparation.result == 'skipped') }}
+    timeout-minutes: 120
+    steps:
+      # actions/checkout v4.2.2
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Prepare production package inputs
+        run: |
+          mkdir -p prod-package-inputs
+          echo "ProdPackageInputGenerator routine expansion point."
+
+      - name: Determine SPU SoC version
+        run: |
+          echo "DetermineSpuSocVersion routine expansion point."
+
+      - name: Create full production package
+        if: ${{ inputs.full_package }}
+        run: |
+          mkdir -p prod-package/full
+          echo "FullPackageGenerator routine expansion point."
+
+      - name: Create delta production package
+        if: ${{ inputs.delta_package }}
+        run: |
+          mkdir -p prod-package/delta
+          echo "DeltaPackageGenerator routine expansion point."
+
+      - name: Create reverse delta production package
+        if: ${{ inputs.reverse_delta_package }}
+        run: |
+          mkdir -p prod-package/reverse-delta
+          echo "ReverseDeltaPackageGenerator routine expansion point."
+
+      - name: Create calibration package
+        if: ${{ inputs.cal_package }}
+        run: |
+          mkdir -p prod-package/calibration
+          echo "CalProdPackager routine expansion point."
+
+      # actions/upload-artifact v4.6.2
+      - name: Upload production package outputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: software-cluster-production-package
+          path: |
+            prod-package-inputs/
+            prod-package/
+          if-no-files-found: ignore
